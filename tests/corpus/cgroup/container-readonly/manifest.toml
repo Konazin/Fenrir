@@ -1,0 +1,14 @@
+name = "container-readonly"
+expected_compatibility = "DryRunOnly"
+expected_capability = "Restricted"
+memory_controller = "Enabled"
+writable = false
+namespace_restricted = false
+mount_readonly = true
+psi_cgroup = true
+memory_peak = false
+lsm_write_denied = false
+unix_writable = false
+external_move = false
+removed_during_collection = true
+

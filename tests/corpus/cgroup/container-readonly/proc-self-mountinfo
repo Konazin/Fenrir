@@ -1,0 +1,2 @@
+36 25 0:32 /container /sys/fs/cgroup ro,nosuid - cgroup2 cgroup ro
+

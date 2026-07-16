@@ -1,0 +1,8 @@
+scenario = "membership-change"
+deterministic = true
+expected_samples = 2
+expected_final_state = "Normal"
+expected_transition_ms = []
+expected_first_reaction_ms = -1
+max_oscillations = 0
+expected_recommendation_kinds = ["ContinueMonitoring"]

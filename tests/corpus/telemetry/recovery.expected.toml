@@ -1,0 +1,9 @@
+scenario = "recovery"
+deterministic = true
+expected_samples = 4
+expected_final_state = "Normal"
+expected_transition_ms = [1000, 2000, 18000]
+expected_first_reaction_ms = 1000
+max_oscillations = 2
+expected_recommendation_kinds = ["ContinueMonitoring", "IncreaseSampling", "ProtectGameMemory", "ReserveSystemMemory"]
+

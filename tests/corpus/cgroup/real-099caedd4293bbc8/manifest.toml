@@ -1,0 +1,14 @@
+format = "FENRIR_CORPUS_V1"
+name = "real-099caedd4293bbc8"
+expected_compatibility = "DryRunOnly"
+expected_capability = "Restricted"
+memory_controller = "Disabled"
+writable = false
+namespace_restricted = false
+mount_readonly = true
+psi_cgroup = true
+memory_peak = true
+lsm_write_denied = false
+unix_writable = false
+external_move = false
+removed_during_collection = false

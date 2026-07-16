@@ -1,0 +1,4 @@
+directory_mode = "0755"
+files_mode = "0644"
+unix_writable = false
+kernel_write_rejected = true

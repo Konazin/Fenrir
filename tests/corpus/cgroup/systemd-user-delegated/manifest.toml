@@ -1,0 +1,14 @@
+name = "systemd-user-delegated"
+expected_compatibility = "Full"
+expected_capability = "Ready"
+memory_controller = "Enabled"
+writable = true
+namespace_restricted = false
+mount_readonly = false
+psi_cgroup = true
+memory_peak = true
+lsm_write_denied = false
+unix_writable = true
+external_move = false
+removed_during_collection = false
+

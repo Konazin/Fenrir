@@ -1,0 +1,49 @@
+{
+  "format": "FENRIR_ENVIRONMENT_REPORT_V1",
+  "captured_unix_seconds": 0,
+  "profile": {
+    "kernel_release": "6.12.0-golden",
+    "distribution": "Golden Linux",
+    "systemd_version": "systemd 257",
+    "cgroup_version": "V2",
+    "cgroup_namespace": false,
+    "container_runtime": null,
+    "lsm": ["apparmor"],
+    "memory_controller": "Available",
+    "psi_global": "Available",
+    "psi_cgroup": "Available",
+    "delegation": "Available",
+    "active_mode_supported": true,
+    "compatibility": "Full",
+    "reasons": ["sanitized delegated environment"]
+  },
+  "fixture": {
+    "proc_self_cgroup": "0::/captured\n",
+    "proc_self_mountinfo": "1 1 0:1 / /sys/fs/cgroup rw,nosuid - cgroup2 cgroup rw\n",
+    "controllers": "memory cpu pids",
+    "subtree_control": "memory pids",
+    "available_files": [
+      "cgroup.controllers",
+      "cgroup.subtree_control",
+      "cgroup.events",
+      "cgroup.procs",
+      "memory.current",
+      "memory.events",
+      "memory.events.local",
+      "memory.low",
+      "memory.peak",
+      "memory.pressure",
+      "memory.stat"
+    ],
+    "directory_mode": "0755",
+    "files_mode": "0644",
+    "unix_writable": true,
+    "mount_readonly": false
+  },
+  "doctors": [{"name": "compatibility", "result": "Full"}],
+  "sanitization": {
+    "removed": ["username", "hostname", "home", "personal-paths", "commands", "pids", "machine-ids", "process-names", "environment-variables"],
+    "raw_proc_files_collected": false,
+    "permanent_changes": false
+  }
+}

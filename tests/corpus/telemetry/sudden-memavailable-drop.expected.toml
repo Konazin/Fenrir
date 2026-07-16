@@ -1,0 +1,8 @@
+scenario = "sudden-memavailable-drop"
+deterministic = true
+expected_samples = 2
+expected_final_state = "Critical"
+expected_transition_ms = [1000]
+expected_first_reaction_ms = 1000
+max_oscillations = 1
+expected_recommendation_kinds = ["ContinueMonitoring", "IncreaseSampling", "ProtectGameMemory", "ReserveSystemMemory"]

@@ -1,0 +1,14 @@
+name = "legacy-or-mixed-layout"
+expected_compatibility = "Unsupported"
+expected_capability = "Unavailable"
+memory_controller = "Unavailable"
+writable = false
+namespace_restricted = false
+mount_readonly = false
+psi_cgroup = false
+memory_peak = false
+lsm_write_denied = false
+unix_writable = false
+external_move = false
+removed_during_collection = false
+

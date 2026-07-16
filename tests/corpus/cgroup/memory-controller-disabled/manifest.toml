@@ -1,0 +1,14 @@
+name = "memory-controller-disabled"
+expected_compatibility = "DryRunOnly"
+expected_capability = "NotEnabled"
+memory_controller = "Disabled"
+writable = true
+namespace_restricted = false
+mount_readonly = false
+psi_cgroup = true
+memory_peak = true
+lsm_write_denied = false
+unix_writable = true
+external_move = false
+removed_during_collection = false
+

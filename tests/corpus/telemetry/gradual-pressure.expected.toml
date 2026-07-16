@@ -1,0 +1,8 @@
+scenario = "gradual-pressure"
+deterministic = true
+expected_samples = 2
+expected_final_state = "Critical"
+expected_transition_ms = [6000]
+expected_first_reaction_ms = 6000
+max_oscillations = 0
+expected_recommendation_kinds = ["ContinueMonitoring", "IncreaseSampling", "ProtectGameMemory", "ReserveSystemMemory"]

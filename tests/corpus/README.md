@@ -1,0 +1,5 @@
+# Sanitized compatibility corpus
+
+This corpus contains no host names, command lines, environment variables, PIDs, process names, machine IDs, or user paths. Cgroup scenarios pair sanitized procfs/cgroupfs fixtures with a strict `manifest.toml`, permission metadata, and expected doctor classification. Imported real fixtures carry `FENRIR_CORPUS_V1` and are derived from `FENRIR_ENVIRONMENT_REPORT_V1`; synthetic legacy fixtures remain accepted by the V1 validator. Telemetry scenarios use `FENRIR_TELEMETRY_V1` plus an expectation file covering sample count, final state, transition timestamps, first reaction, oscillation ceiling, and recommendation kinds.
+
+Run `fenrir corpus list` or `fenrir corpus validate` from the repository root. `fenrir corpus import report.json` validates the report version, whitelists every generated filename, derives a deterministic ID, rejects duplicates, and never overwrites a fixture. The validator exercises the real parsers and replays every telemetry scenario twice, rejecting divergent decisions or unknown manifest fields.

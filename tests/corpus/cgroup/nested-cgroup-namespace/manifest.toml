@@ -1,0 +1,14 @@
+name = "nested-cgroup-namespace"
+expected_compatibility = "ObserveOnly"
+expected_capability = "Restricted"
+memory_controller = "Enabled"
+writable = true
+namespace_restricted = true
+mount_readonly = false
+psi_cgroup = true
+memory_peak = false
+lsm_write_denied = false
+unix_writable = true
+external_move = true
+removed_during_collection = false
+
