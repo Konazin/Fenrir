@@ -1,440 +1,420 @@
-Continue o desenvolvimento do **Fenrir**, daemon Linux em Rust para orquestração segura de memória durante jogos.
+Continue o desenvolvimento do **Fenrir**, com foco em baixo consumo, operação em segundo plano e validação em máquinas limitadas.
 
 # Estado atual
 
 Já existem:
 
-* runtime `observe`, `dry-run` e `active`;
-* cgroups v2 delegados;
-* telemetria real;
-* policy replay e comparação;
-* attach convergente;
-* rollback idempotente;
-* mutation worker único;
-* filas bounded;
-* journal dedicado com ordering, checksum e recovery;
-* perfil multiambiente;
-* 7 topologias de cgroup e 14 cenários de telemetria;
-* 78 testes comuns e testes delegados;
-* nenhuma escrita em controles de memória.
+* daemon leve, cerca de 8 MiB RSS;
+* UI Tauri 2 + Vue;
+* serviço systemd de usuário;
+* presets Safe, Balanced e Experimental;
+* telemetria, relatórios e recovery;
+* `memory.low` experimental;
+* pacote `.deb`;
+* UI usando aproximadamente 164 MiB RSS quando aberta;
+* fluxo game-ready funcional.
 
-# Objetivo
+Não implementar novos controles de memória neste marco.
 
-Implementar, nesta ordem:
+# Objetivos
 
-1. importação de relatórios reais sanitizados para o corpus;
-2. versionamento e retenção segura do journal;
-3. suporte experimental e reversível a `memory.low`.
+1. transformar a UI em aplicativo residente na bandeja do sistema;
+2. reduzir consumo quando a janela estiver fechada ou minimizada;
+3. manter toda a lógica no daemon;
+4. criar perfil inicial para **Sober/Roblox**;
+5. preparar testes em VMs com 2, 4 e 8 GiB de RAM e 2 ou 4 CPUs.
 
-Não implementar:
+# 1. Bandeja do sistema
 
-* `memory.min`;
-* `memory.high`;
-* `memory.max`;
-* freeze;
-* kill;
-* `drop_caches`;
-* tuning global de swap;
-* encerramento automático de processos.
+Implementar system tray/AppIndicator no Tauri.
 
-# 1. Corpus real sanitizado
+Comportamento padrão:
 
-Adicionar comandos:
+* fechar a janela esconde a UI;
+* daemon continua executando;
+* ícone permanece na bandeja;
+* clicar no ícone reabre a janela;
+* não encerrar a sessão ao fechar a janela.
 
-```bash
-fenrir environment capture --output report.json
-fenrir corpus import report.json
-fenrir corpus validate
-fenrir corpus list
-```
-
-## Capture
-
-Coletar apenas dados necessários:
-
-* kernel e distribuição;
-* systemd;
-* cgroup namespace;
-* mountinfo relevante;
-* cgroup atual;
-* controllers;
-* subtree control;
-* capabilities;
-* arquivos de memória disponíveis;
-* permissões;
-* LSM detectado;
-* resultado dos doctors.
-
-Sanitizar:
-
-* username;
-* hostname;
-* home;
-* caminhos pessoais;
-* comandos;
-* PIDs;
-* IDs de máquina;
-* nomes de processos;
-* variáveis de ambiente.
-
-Não coletar arquivos completos de `/proc` sem filtragem.
-
-## Import
-
-Converter relatório sanitizado em fixture reproduzível.
-
-Requisitos:
-
-* validar schema;
-* rejeitar versão desconhecida;
-* impedir path traversal;
-* gerar identificador determinístico;
-* detectar duplicatas;
-* não sobrescrever fixture existente silenciosamente;
-* produzir manifesto com resultado esperado.
-
-Versionar formatos:
+Menu da bandeja:
 
 ```text
-FENRIR_ENVIRONMENT_REPORT_V1
-FENRIR_CORPUS_V1
-FENRIR_JOURNAL_V1
+Abrir Fenrir
+Estado: Normal / Elevated / Critical / Emergency
+Sessão: nenhuma / nome do jogo
+Modo: Safe / Balanced / Experimental
+Ocultar interface
+Parar sessão
+Restaurar memory.low
+Sair completamente
 ```
 
-Adicionar golden tests.
+`Sair completamente` deve:
 
-# 2. Retenção e compactação do journal
+* pedir confirmação se houver sessão ativa;
+* solicitar finalização e rollback ao daemon;
+* aguardar confirmação;
+* encerrar UI;
+* não parar o serviço systemd por padrão.
 
-O journal append-only não pode crescer indefinidamente.
+A opção de fechar deve ser configurável:
 
-Configuração:
+* minimizar para bandeja;
+* sair da UI mantendo daemon;
+* perguntar sempre.
 
-```toml
-[journal.retention]
-enabled = true
-max_file_size_mb = 16
-max_checkpoints = 2048
-compact_after_checkpoints = 512
-keep_recent_checkpoints = 64
-```
+# 2. Modo de baixo consumo da UI
 
-A compactação deve preservar:
+Quando a janela estiver oculta:
 
-* último snapshot integral;
-* valor original de controles;
-* ações aplicadas;
-* processos movidos;
-* memberships anteriores;
-* estado do rollback;
-* erros relevantes;
-* sequência monotônica;
-* checksum;
-* informação suficiente para recovery.
+* desmontar ou pausar gráficos;
+* interromper animações;
+* limpar histórico visual não essencial;
+* reduzir polling;
+* parar atualizações de componentes invisíveis;
+* manter apenas estado resumido para bandeja;
+* não manter uPlot renderizando;
+* não acumular eventos no frontend.
 
-Fluxo:
+Frequências sugeridas:
 
 ```text
-read valid records
-build compact snapshot
-write temporary file
-sync temporary file
-atomic rename
-sync directory
-verify new journal
+Janela ativa: 1 segundo
+Janela minimizada: 5 segundos
+Janela oculta na bandeja: 10 segundos
+Sessão Critical/Emergency: no máximo 2 segundos
 ```
 
-Requisitos:
+O daemon continua coletando normalmente. A redução é apenas na UI e no IPC visual.
 
-* compactação fora da thread Tokio;
-* um único writer;
-* não compactar durante mutação crítica;
-* checkpoint crítico tem prioridade;
-* crash durante compactação não pode destruir o journal anterior;
-* arquivo corrompido deve ser preservado;
-* recovery deve aceitar o último checkpoint válido;
-* não descartar evidência necessária para rollback.
+Ao reabrir:
 
-Adicionar fault injection para:
+* solicitar snapshot atual;
+* solicitar apenas histórico bounded recente;
+* não tentar reproduzir todos os eventos perdidos;
+* reconstruir gráficos sem duplicação.
 
-* disco cheio;
-* rename falhando;
-* sync falhando;
-* crash antes e depois do rename;
-* checksum inválido;
-* sequência regressiva;
-* arquivo temporário abandonado.
+# 3. Separar UI e daemon de verdade
 
-# 3. memory.low experimental
+A UI deve funcionar apenas como cliente.
 
-Implementar apenas `memory.low`.
+Ela não deve manter localmente:
 
-O recurso deve ser:
+* policy engine;
+* cálculo de `memory.low`;
+* árvore completa de processos;
+* journal;
+* telemetria ilimitada;
+* histórico da sessão inteira.
 
-* desativado por padrão;
-* simulado por padrão;
-* opt-in;
-* aplicado apenas em ambiente `Full`;
-* registrado no journal;
-* verificado após escrita;
-* restaurado no rollback.
+O daemon continua sendo autoridade para:
 
-Configuração:
+* lifecycle;
+* sessão ativa;
+* presets;
+* telemetria;
+* rollback;
+* relatórios;
+* memory.low.
+
+Fechar ou matar a UI não pode afetar a sessão.
+
+# 4. Tray sem suporte
+
+AppIndicator pode não estar disponível em alguns desktops.
+
+Implementar fallback:
+
+* detectar suporte;
+* não falhar ao iniciar;
+* manter comportamento normal de janela;
+* mostrar aviso em Diagnóstico;
+* permitir configurar “fechar mantém daemon” mesmo sem tray.
+
+Testar em KDE e ambientes GTK quando disponíveis.
+
+# 5. Perfil Sober/Roblox
+
+Criar perfil interno versionado:
 
 ```toml
-[memory_protection]
-enabled = false
-mode = "simulate"
-apply_on_state = "Critical"
-restore_on_recovery = true
-restore_on_exit = true
+id = "sober-roblox"
+name = "Sober / Roblox"
+version = 1
 
-minimum_low_mb = 256
-maximum_low_mb = 4096
-max_percent_of_total_ram = 50
+[detection]
+flatpak_app_id = "org.vinegarhq.Sober"
+use_cgroup_membership = true
+use_process_tree_fallback = true
 
+[defaults]
+preset = "balanced"
+sampling_interval_ms = 1000
+allow_experimental_memory_low = false
+
+[memory]
+initial_low_mb = 256
+maximum_low_mb = 512
 system_reserve_mb = 1536
-desktop_reserve_mb = 768
+desktop_reserve_mb = 512
 safety_margin_mb = 512
-
-adjustment_step_mb = 256
-minimum_adjustment_interval_seconds = 10
-recovery_stability_seconds = 20
-
-[memory_protection.experimental]
-allow_memory_low_write = false
 ```
 
-Modos:
+Os valores são iniciais e conservadores, não universais.
 
-* `disabled`;
-* `simulate`;
-* `active`.
+## Detecção
 
-Modo ativo exige simultaneamente:
+Prioridade:
 
-* perfil `Full`;
-* runtime ativo;
-* `enabled = true`;
-* `mode = "active"`;
-* `allow_memory_low_write = true`;
-* telemetria essencial saudável;
-* cgroup da sessão validado.
+1. detectar execução pelo Flatpak ID `org.vinegarhq.Sober`;
+2. localizar o cgroup da aplicação Flatpak;
+3. identificar o processo real e descendentes;
+4. confirmar UID;
+5. usar membership do cgroup como fonte principal;
+6. usar nomes de processo apenas como fallback diagnóstico.
 
-Falhar fechado.
+Não depender exclusivamente de nomes como `sober`, `Roblox` ou wrappers do Flatpak.
 
-# Plano de proteção
+A UI deve mostrar:
 
-Criar:
-
-```rust
-pub struct MemoryProtectionPlan {
-    pub current_low_bytes: u64,
-    pub original_low_bytes: u64,
-    pub suggested_low_bytes: u64,
-    pub maximum_allowed_bytes: u64,
-    pub game_current_bytes: u64,
-    pub system_reserve_bytes: u64,
-    pub desktop_reserve_bytes: u64,
-    pub safety_margin_bytes: u64,
-    pub applicable: bool,
-    pub reason: String,
-    pub warnings: Vec<String>,
-}
+```text
+Perfil detectado: Sober / Roblox
+Origem: Flatpak
+Confiança: alta/média/baixa
+Processo principal: ...
+Processos associados: ...
 ```
 
-O cálculo deve considerar:
+Nunca iniciar Active apenas por detecção automática.
 
-* RAM total;
+# 6. Fluxo Sober
+
+Quando Sober for detectado:
+
+1. sugerir perfil Sober;
+2. iniciar em Balanced/Simulate;
+3. coletar baseline inicial;
+4. mostrar plano de proteção;
+5. permitir Experimental apenas manualmente;
+6. limitar primeiro teste a 256 MiB;
+7. registrar relatório específico da sessão.
+
+O perfil deve acompanhar:
+
+* memória do cgroup;
 * `MemAvailable`;
 * swap;
-* `memory.current`;
-* memória fora do cgroup;
 * PSI global e do cgroup;
-* taxa de crescimento;
 * major faults;
-* iGPU;
-* estado da policy;
-* reservas configuradas.
+* processos tardios;
+* mudanças de cgroup;
+* OOM;
+* uso do Fenrir;
+* memory.low aplicado e restaurado.
 
-Regras:
+# 7. Perfis por memória da máquina
 
-* nunca consumir reservas do sistema;
-* nunca ultrapassar limites configurados;
-* não aumentar proteção com telemetria degradada;
-* não reagir a um único sinal isolado;
-* aplicar hysteresis e rate limit;
-* evitar oscilações;
-* em `Emergency`, não aumentar cegamente a proteção do jogo;
-* se o budget for insuficiente, recusar.
+Adicionar recomendações conservadoras, sem aplicação automática.
 
-# Aplicação segura
+## VM 2 GiB
 
-Toda alteração deve seguir:
+* modo padrão: Safe;
+* Balanced permitido;
+* Experimental bloqueado por padrão;
+* interface deve recomendar ficar oculta;
+* reduzir histórico visual;
+* aumentar reserva proporcional do sistema;
+* alertar que 2 GiB pode ser insuficiente para Sober/Roblox e desktop.
+
+## VM 4 GiB
+
+* modo padrão: Balanced;
+* Experimental manual limitado a 256 MiB;
+* UI oculta durante jogo;
+* monitorar swap e PSI agressivamente.
+
+## VM 8 GiB
+
+* modo padrão: Balanced;
+* Experimental manual entre 256 e 512 MiB;
+* manter reservas do desktop e sistema;
+* nunca usar toda memória disponível como proteção.
+
+O backend deve calcular o plano real. Esses perfis apenas definem limites e defaults.
+
+# 8. CPUs limitadas
+
+Para VMs com 2 ou 4 CPUs:
+
+* evitar polling excessivo;
+* limitar frequência dos gráficos;
+* não criar workers com base irrestrita no número de CPUs;
+* manter collectors supervisionados;
+* medir tempo de scan;
+* reduzir trabalho visual com janela oculta;
+* não alterar nice ou scheduler automaticamente.
+
+Criar diagnóstico para avisar quando:
+
+* scans ultrapassarem o intervalo;
+* CPU do daemon estiver alta;
+* fila começar a acumular;
+* UI estiver consumindo recursos desproporcionais.
+
+# 9. Matriz de testes em VM
+
+Preparar script e documentação para:
 
 ```text
-plan
-checkpoint crítico
-revalidate
-write
-verify
-checkpoint crítico
+2 GiB RAM / 2 CPUs
+4 GiB RAM / 2 CPUs
+4 GiB RAM / 4 CPUs
+8 GiB RAM / 2 CPUs
+8 GiB RAM / 4 CPUs
 ```
 
-Antes da escrita:
+Para cada ambiente, testar:
 
-1. validar lifecycle `Running`;
-2. validar ambiente `Full`;
-3. validar session lock;
-4. reler `memory.low`;
-5. salvar valor original;
-6. recalcular budget;
-7. confirmar que shutdown não começou.
+1. daemon sem UI;
+2. UI aberta;
+3. UI oculta na bandeja;
+4. Sober aberto sem sessão;
+5. Sober em Safe;
+6. Sober em Balanced;
+7. Experimental, apenas quando permitido;
+8. fechamento e reabertura da UI;
+9. término do Sober;
+10. rollback e relatório.
 
-Depois:
+Registrar:
 
-1. reler `memory.low`;
-2. confirmar valor;
-3. atualizar journal;
-4. publicar resultado;
-5. registrar telemetria.
+* RSS da UI aberta e oculta;
+* RSS do daemon;
+* CPU média e pico;
+* FDs;
+* filas;
+* frequência real de polling;
+* MemAvailable;
+* swap;
+* PSI;
+* OOM;
+* tempo de resposta da bandeja;
+* rollback;
+* processos órfãos.
 
-Somente o mutation worker pode escrever.
+# 10. Meta de consumo
 
-# Policy
+Objetivos iniciais:
 
-Adicionar:
+* daemon abaixo de 15 MiB RSS;
+* daemon abaixo de 2% de CPU em uso normal, quando possível;
+* nenhuma fila saturada;
+* FDs estáveis;
+* UI oculta sem crescimento contínuo;
+* polling visual reduzido comprovadamente;
+* nenhum gráfico atualizando com janela oculta.
 
-```rust
-pub enum MemoryProtectionRecommendation {
-    NoChange,
-    IncreaseLow { target_bytes: u64 },
-    DecreaseLow { target_bytes: u64 },
-    RestoreOriginal,
-    Refuse { reason: String },
-}
+O RSS do WebKitGTK pode não cair imediatamente ao ocultar. O critério principal é:
+
+* estabilidade;
+* queda de CPU;
+* ausência de trabalho visual;
+* possibilidade de encerrar completamente a UI e manter daemon.
+
+Adicionar ação:
+
+```text
+Encerrar interface e manter proteção
 ```
 
-Comportamento:
+Essa ação deve fechar totalmente o processo Tauri, mantendo daemon e sessão.
 
-* `Normal`: manter ou restaurar;
-* `Elevated`: monitorar;
-* `Critical`: recomendar aumento limitado;
-* `Emergency`: priorizar sobrevivência do sistema;
-* `Recovering`: reduzir gradualmente ou restaurar.
+# 11. Inicialização
 
-Modo `simulate` deve produzir exatamente os planos que o modo ativo tentaria aplicar, sem escrever.
+Adicionar preferências:
 
-# CLI
+* iniciar daemon no login;
+* iniciar UI no login;
+* iniciar UI oculta na bandeja;
+* abrir UI apenas quando houver alerta;
+* não iniciar nada automaticamente.
 
-Adicionar:
+Não habilitar opções sem consentimento explícito.
 
-```bash
-fenrir memory inspect --pid <PID>
-fenrir memory plan --pid <PID>
-fenrir memory apply --session <ID>
-fenrir memory restore --session <ID>
-fenrir memory watch --session <ID>
+Quando a policy entrar em `Critical` ou `Emergency`, permitir notificação desktop leve, com rate limit.
+
+# 12. Relatório de validação
+
+Criar relatório comparativo por VM:
+
+```text
+docs/vm-validation/
+├── 2gib-2cpu.md
+├── 4gib-2cpu.md
+├── 4gib-4cpu.md
+├── 8gib-2cpu.md
+└── 8gib-4cpu.md
 ```
 
-`apply` deve exigir todos os opt-ins e imprimir o plano antes da escrita.
+Criar também um relatório do perfil:
 
-`restore` deve usar o valor original persistido no journal.
+```text
+docs/profiles/sober-roblox.md
+```
 
-# Rollback e recovery
+O relatório deve separar:
 
-Em término normal, SIGINT, SIGTERM, falha ou recovery:
-
-* restaurar `memory.low` original;
-* verificar restauração;
-* persistir resultado;
-* manter journal em falha;
-* classificar rollback como completo ou parcial.
-
-Recovery deve tratar:
-
-* crash antes da escrita;
-* crash após escrita;
-* crash antes do checkpoint posterior;
-* valor alterado externamente;
-* cgroup removido;
-* sessão já restaurada.
-
-Nunca sobrescrever mudança externa sem comprovar que o valor atual foi aplicado pelo Fenrir.
+* Safe;
+* Balanced;
+* Experimental;
+* UI aberta;
+* UI oculta;
+* UI encerrada com daemon ativo.
 
 # Testes obrigatórios
 
 Adicionar testes para:
 
-## Corpus real
-
-* captura sanitizada;
-* remoção de dados pessoais;
-* import válido;
-* versão futura recusada;
-* duplicata;
-* path traversal;
-* golden tests.
-
-## Journal
-
-* compactação normal;
-* retenção;
-* crash durante compactação;
-* arquivo truncado;
-* checksum inválido;
-* sequência regressiva;
-* recovery após compactação;
-* checkpoint crítico durante pedido de compactação.
-
-## memory.low
-
-* modo simulate sem escrita;
-* perfil não Full;
-* telemetria incompleta;
-* budget insuficiente;
-* iGPU;
-* hysteresis;
-* rate limit;
-* escrita e verificação;
-* escrita divergente;
-* shutdown durante aplicação;
-* rollback;
-* rollback repetido;
-* valor alterado externamente;
-* crash antes e depois da escrita.
-
-Adicionar teste real delegado com processo descartável.
-
-O teste deve:
-
-1. criar cgroup;
-2. registrar `memory.low` original;
-3. aplicar valor pequeno e seguro;
-4. verificar;
-5. restaurar;
-6. verificar restauração;
-7. remover cgroup;
-8. confirmar journal final.
-
-Nunca usar o shell atual.
+* fechar janela e manter tray;
+* reabrir pelo tray;
+* sair completamente;
+* UI encerrada com daemon ativo;
+* sessão sobrevivendo à morte da UI;
+* polling reduzido quando oculta;
+* gráficos pausados;
+* histórico reconstruído sem duplicação;
+* tray indisponível;
+* detecção por Flatpak ID;
+* cgroup do Sober;
+* detecção de processo tardio;
+* falso positivo por nome;
+* perfil 2/4/8 GiB;
+* Active bloqueado em 2 GiB;
+* limite de 256 MiB;
+* relatório da sessão Sober;
+* notificação com rate limit.
 
 # Critérios de aceite
 
-O marco termina quando:
+O marco estará concluído quando:
 
-1. relatórios reais puderem ser capturados e importados com sanitização;
-2. formatos estiverem versionados;
-3. corpus validar fixtures sintéticas e reais;
-4. journal possuir retenção e compactação segura;
-5. recovery continuar funcional após compactação;
-6. `memory.low` puder ser planejado em simulate;
-7. modo ativo exigir todos os opt-ins;
-8. escrita usar checkpoint e verificação;
-9. rollback restaurar o valor original;
-10. teste delegado real passar;
-11. nenhuma outra política de memória for implementada.
+1. fechar a janela enviar a UI para a bandeja;
+2. o daemon continuar funcionando;
+3. a sessão sobreviver ao encerramento completo da UI;
+4. polling e gráficos forem pausados quando ocultos;
+5. houver opção para encerrar UI e manter daemon;
+6. tray tiver fallback seguro;
+7. Sober for detectado pelo Flatpak/cgroup;
+8. perfil Sober iniciar em Balanced/Simulate;
+9. Experimental continuar manual;
+10. perfis de 2, 4 e 8 GiB estiverem implementados;
+11. matriz de VM estiver documentada;
+12. consumo aberto/oculto/encerrado for medido;
+13. nenhum novo controle de memória for adicionado.
 
 # Validação
+
+Backend:
 
 ```bash
 cargo fmt --all -- --check
@@ -444,37 +424,49 @@ cargo build --release
 git diff --check
 ```
 
-Executar:
+Frontend:
 
 ```bash
-fenrir environment capture --output /tmp/fenrir-report.json
-fenrir corpus import /tmp/fenrir-report.json
-fenrir corpus validate
-
-fenrir memory inspect --pid <PID_DESCARTAVEL>
-fenrir memory plan --pid <PID_DESCARTAVEL>
-
-scripts/test-systemd-delegation.sh
-scripts/test-memory-low.sh
-scripts/test-soak.sh --duration 300
+cd ui
+npm run type-check
+npm run lint
+npm run test
+npm run build
+npm run tauri build
 ```
+
+Teste manual:
+
+1. iniciar daemon;
+2. abrir UI;
+3. fechar para bandeja;
+4. confirmar redução de polling;
+5. reabrir;
+6. iniciar Sober;
+7. confirmar perfil detectado;
+8. iniciar Balanced;
+9. fechar totalmente a UI mantendo daemon;
+10. jogar;
+11. reabrir UI;
+12. encerrar Sober;
+13. confirmar rollback e relatório.
 
 # Entrega esperada
 
 Apresente:
 
-1. formatos e versões;
-2. sanitização;
-3. ambientes reais incorporados;
-4. compactação e retenção;
-5. garantias de recovery;
-6. cálculo do `memory.low`;
-7. aplicação e verificação;
-8. rollback;
-9. teste delegado;
-10. soak test;
-11. testes e validações;
+1. implementação da bandeja;
+2. comportamento ao fechar;
+3. redução real de trabalho da UI;
+4. consumo aberta, oculta e encerrada;
+5. fallback sem tray;
+6. detecção do Sober;
+7. perfil Sober;
+8. perfis 2/4/8 GiB;
+9. matriz de testes;
+10. relatórios;
+11. testes e builds;
 12. limitações;
-13. riscos restantes.
+13. riscos encontrados.
 
-Modifique efetivamente o repositório. Não implemente UI nem outros controles de memória neste marco.
+Modifique efetivamente o repositório. Não implementar novos controles de memória.

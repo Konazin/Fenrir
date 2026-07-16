@@ -60,6 +60,69 @@ pub struct ProcessDetails {
     pub cgroup: PathBuf,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserProcessSummary {
+    pub pid: u32,
+    pub parent_pid: u32,
+    pub uid: u32,
+    pub name: String,
+    pub command: String,
+    pub rss_bytes: u64,
+    pub cgroup: PathBuf,
+    pub eligible: bool,
+    pub refusal_reason: Option<String>,
+}
+
+/// Returns a bounded view of processes owned by the daemon user. This is the
+/// only process discovery API exposed to IPC; clients cannot select another UID.
+pub fn list_current_user_processes(limit: usize) -> Result<Vec<UserProcessSummary>, ProcessError> {
+    let uid = unsafe { libc::geteuid() };
+    let snapshot = process_snapshot(Path::new("/proc"))?;
+    let mut processes = snapshot
+        .into_values()
+        .filter_map(|stat| {
+            let details = read_process_details(Path::new("/proc"), stat.pid).ok()?;
+            if details.uid != uid {
+                return None;
+            }
+            let rss_bytes = read_process_rss(Path::new("/proc"), stat.pid).unwrap_or(0);
+            let eligible = stat.pid > 1 && !details.kernel_thread;
+            Some(UserProcessSummary {
+                pid: stat.pid,
+                parent_pid: details.parent_pid,
+                uid: details.uid,
+                name: details.command.clone(),
+                command: read_short_command(stat.pid).unwrap_or(details.command),
+                rss_bytes,
+                cgroup: details.cgroup,
+                eligible,
+                refusal_reason: (!eligible).then(|| {
+                    if stat.pid <= 1 {
+                        "PID 0/1 is never eligible".to_owned()
+                    } else {
+                        "kernel threads are never eligible".to_owned()
+                    }
+                }),
+            })
+        })
+        .collect::<Vec<_>>();
+    processes.sort_unstable_by_key(|process| std::cmp::Reverse(process.rss_bytes));
+    processes.truncate(limit.min(512));
+    Ok(processes)
+}
+
+fn read_short_command(pid: u32) -> Option<String> {
+    let bytes = fs::read(Path::new("/proc").join(pid.to_string()).join("cmdline")).ok()?;
+    let command = bytes
+        .split(|byte| *byte == 0)
+        .filter(|part| !part.is_empty())
+        .take(4)
+        .map(|part| String::from_utf8_lossy(part))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!command.is_empty()).then(|| command.chars().take(160).collect())
+}
+
 #[derive(Debug, Clone)]
 struct ProcStat {
     pid: u32,

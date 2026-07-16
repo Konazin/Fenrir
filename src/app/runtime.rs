@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{bail, Context, Result};
-use tokio::sync::{mpsc, oneshot, RwLock};
+use tokio::sync::{mpsc, oneshot, watch, RwLock};
 use tracing::{info, warn};
 
 use crate::{
@@ -129,6 +129,18 @@ pub fn command(command: RuntimeCommand, config: &Config) -> Result<()> {
 }
 
 pub async fn run(pid: u32, once: bool, mode: CgroupMode, config: Config) -> Result<()> {
+    run_with_cancel(pid, once, mode, config, None, None, true).await
+}
+
+pub(crate) async fn run_with_cancel(
+    pid: u32,
+    once: bool,
+    mode: CgroupMode,
+    config: Config,
+    cancel: Option<watch::Receiver<bool>>,
+    external: Option<mpsc::Receiver<ExternalRuntimeRequest>>,
+    automatic_memory_low: bool,
+) -> Result<()> {
     if mode == CgroupMode::Active && !active_opted_in(&config) {
         bail!("active run requires cgroup.mode='active', cgroup.enabled=true, runtime.active_enabled=true, runtime.experimental.allow_active_run=true, and cgroup.experimental.allow_process_move=true");
     }
@@ -143,9 +155,18 @@ pub async fn run(pid: u32, once: bool, mode: CgroupMode, config: Config) -> Resu
         }
     }
     if mode == CgroupMode::Observe {
-        return run_observe(pid, once, config).await;
+        return run_observe(pid, once, config, cancel).await;
     }
-    run_session_runtime(pid, once, mode, config).await
+    run_session_runtime(
+        pid,
+        once,
+        mode,
+        config,
+        cancel,
+        external,
+        automatic_memory_low,
+    )
+    .await
 }
 
 fn active_opted_in(config: &Config) -> bool {
@@ -156,7 +177,12 @@ fn active_opted_in(config: &Config) -> bool {
         && config.cgroup.experimental.allow_process_move
 }
 
-async fn run_observe(pid: u32, once: bool, config: Config) -> Result<()> {
+async fn run_observe(
+    pid: u32,
+    once: bool,
+    config: Config,
+    mut cancel: Option<watch::Receiver<bool>>,
+) -> Result<()> {
     let collector =
         ProcessCollector::new(pid).with_context(|| format!("cannot inspect PID {pid}"))?;
     let controller = RuntimeController::new();
@@ -200,6 +226,10 @@ async fn run_observe(pid: u32, once: bool, config: Config) -> Result<()> {
                 controller.request_shutdown(reason?);
                 break;
             }
+            _ = wait_cancelled(&mut cancel) => {
+                controller.request_shutdown(ShutdownReason::RuntimeCancelled);
+                break;
+            }
             _ = tokio::time::sleep(interval) => {}
         }
     }
@@ -210,6 +240,43 @@ async fn run_observe(pid: u32, once: bool, config: Config) -> Result<()> {
 struct MutationRequest {
     command: MutationCommand,
     reply: oneshot::Sender<Result<(), String>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ExternalRuntimeMutation {
+    ApplyMemoryLow,
+    RestoreMemoryLow,
+}
+
+pub(crate) struct ExternalRuntimeRequest {
+    mutation: ExternalRuntimeMutation,
+    reply: oneshot::Sender<Result<String, String>>,
+}
+
+pub(crate) type ExternalRuntimeSender = mpsc::Sender<ExternalRuntimeRequest>;
+
+pub(crate) fn external_runtime_channel(
+    capacity: usize,
+) -> (
+    ExternalRuntimeSender,
+    mpsc::Receiver<ExternalRuntimeRequest>,
+) {
+    mpsc::channel(capacity.clamp(1, 8))
+}
+
+pub(crate) async fn request_external_mutation(
+    sender: &ExternalRuntimeSender,
+    mutation: ExternalRuntimeMutation,
+) -> Result<String> {
+    let (reply, response) = oneshot::channel();
+    sender
+        .send(ExternalRuntimeRequest { mutation, reply })
+        .await
+        .context("managed runtime command channel closed")?;
+    response
+        .await
+        .context("managed runtime ended before replying")?
+        .map_err(anyhow::Error::msg)
 }
 
 #[derive(Debug)]
@@ -227,7 +294,15 @@ struct WorkerContext {
     _lock: SessionLock,
 }
 
-async fn run_session_runtime(pid: u32, once: bool, mode: CgroupMode, config: Config) -> Result<()> {
+async fn run_session_runtime(
+    pid: u32,
+    once: bool,
+    mode: CgroupMode,
+    config: Config,
+    mut cancel: Option<watch::Receiver<bool>>,
+    external: Option<mpsc::Receiver<ExternalRuntimeRequest>>,
+    automatic_memory_low: bool,
+) -> Result<()> {
     let session_mode = if mode == CgroupMode::Active {
         SessionMode::Active
     } else {
@@ -251,7 +326,11 @@ async fn run_session_runtime(pid: u32, once: bool, mode: CgroupMode, config: Con
     let controller = RuntimeController::new();
     let signal_controller = controller.clone();
     let signal_task = tokio::spawn(async move {
-        match shutdown_signal().await {
+        let signal = tokio::select! {
+            result = shutdown_signal() => result,
+            _ = wait_cancelled(&mut cancel) => Ok(ShutdownReason::RuntimeCancelled),
+        };
+        match signal {
             Ok(reason) => {
                 signal_controller.request_shutdown(reason);
             }
@@ -324,6 +403,8 @@ async fn run_session_runtime(pid: u32, once: bool, mode: CgroupMode, config: Con
             root_identity,
             session_snapshot.clone(),
             journal_writer,
+            external,
+            automatic_memory_low,
         )
         .await
     } else {
@@ -801,6 +882,8 @@ async fn collect_runtime(
     root_identity: ProcessIdentity,
     session_snapshot: Arc<RwLock<GameSession>>,
     journal: JournalWriterHandle,
+    mut external: Option<mpsc::Receiver<ExternalRuntimeRequest>>,
+    automatic_memory_low: bool,
 ) -> Result<()> {
     let (events, mut event_rx) =
         RuntimeEventSender::bounded(config.runtime.event_queue_capacity, controller.clone());
@@ -1038,6 +1121,7 @@ async fn collect_runtime(
         } else {
             memory_recovery_started = None;
         }
+        let mut latest_memory_inputs = None;
         if mode == CgroupMode::Active && config.memory_protection.enabled {
             let session_view = session_snapshot.read().await.clone();
             if let Some(inputs) = runtime_memory_inputs(
@@ -1060,10 +1144,12 @@ async fn collect_runtime(
                     mode = ?config.memory_protection.mode,
                     "memory.low protection plan"
                 );
+                latest_memory_inputs = Some(inputs.clone());
                 match config.memory_protection.mode {
                     MemoryProtectionMode::Disabled | MemoryProtectionMode::Simulate => {}
                     MemoryProtectionMode::Active
-                        if plan.applicable
+                        if automatic_memory_low
+                            && plan.applicable
                             && matches!(
                                 recommendation,
                                 MemoryProtectionRecommendation::IncreaseLow { .. }
@@ -1073,7 +1159,8 @@ async fn collect_runtime(
                             .await?;
                     }
                     MemoryProtectionMode::Active
-                        if session_view.memory_protection.applied_low_bytes.is_some()
+                        if automatic_memory_low
+                            && session_view.memory_protection.applied_low_bytes.is_some()
                             && config.memory_protection.restore_on_recovery
                             && (decision.state == PressureState::Normal
                                 || (decision.state == PressureState::Recovering
@@ -1097,10 +1184,87 @@ async fn collect_runtime(
         tokio::select! {
             biased;
             _ = shutdown.changed() => { break; }
+            request = receive_external(&mut external) => {
+                handle_external_runtime_request(
+                    request,
+                    mode,
+                    latest_memory_inputs.as_ref(),
+                    &mutation_tx,
+                    &session_snapshot,
+                    config,
+                ).await;
+            }
             _ = tokio::time::sleep(interval) => {}
         }
     }
     Ok(())
+}
+
+async fn receive_external(
+    receiver: &mut Option<mpsc::Receiver<ExternalRuntimeRequest>>,
+) -> ExternalRuntimeRequest {
+    if let Some(channel) = receiver {
+        if let Some(request) = channel.recv().await {
+            return request;
+        }
+        *receiver = None;
+    }
+    std::future::pending().await
+}
+
+async fn handle_external_runtime_request(
+    request: ExternalRuntimeRequest,
+    mode: CgroupMode,
+    inputs: Option<&MemoryProtectionInputs>,
+    mutation_tx: &mpsc::Sender<MutationRequest>,
+    session_snapshot: &Arc<RwLock<GameSession>>,
+    config: &Config,
+) {
+    let result = async {
+        if mode != CgroupMode::Active {
+            bail!("memory.low mutations require an Active managed runtime");
+        }
+        if config.memory_protection.mode != MemoryProtectionMode::Active {
+            bail!("memory.low mutations require memory_protection.mode='active'");
+        }
+        match request.mutation {
+            ExternalRuntimeMutation::ApplyMemoryLow => {
+                let inputs = inputs.context("no healthy memory.low plan is available yet")?;
+                let (plan, recommendation) =
+                    build_memory_protection_plan(&config.memory_protection, inputs);
+                if !plan.applicable
+                    || !matches!(
+                        recommendation,
+                        MemoryProtectionRecommendation::IncreaseLow { .. }
+                    )
+                {
+                    bail!(
+                        "current backend plan refuses memory.low apply: {}",
+                        plan.reason
+                    );
+                }
+                send_mutation(
+                    mutation_tx,
+                    MutationCommand::ApplyMemoryProtection(inputs.clone()),
+                )
+                .await?;
+                let verified = session_snapshot
+                    .read()
+                    .await
+                    .memory_protection
+                    .applied_low_bytes
+                    .context("memory.low apply completed without a verified journal value")?;
+                Ok(format!("applied-and-verified:{verified}"))
+            }
+            ExternalRuntimeMutation::RestoreMemoryLow => {
+                send_mutation(mutation_tx, MutationCommand::RestoreMemoryProtection).await?;
+                Ok("restored-and-verified".to_owned())
+            }
+        }
+    }
+    .await
+    .map_err(|error: anyhow::Error| error.to_string());
+    let _ = request.reply.send(result);
 }
 
 fn runtime_memory_inputs(
@@ -1208,5 +1372,21 @@ async fn shutdown_signal() -> Result<ShutdownReason> {
             .await
             .context("failed to install interrupt handler")?;
         Ok(ShutdownReason::SigInt)
+    }
+}
+
+async fn wait_cancelled(cancel: &mut Option<watch::Receiver<bool>>) {
+    match cancel {
+        Some(receiver) => {
+            if *receiver.borrow() {
+                return;
+            }
+            while receiver.changed().await.is_ok() {
+                if *receiver.borrow() {
+                    return;
+                }
+            }
+        }
+        None => std::future::pending::<()>().await,
     }
 }

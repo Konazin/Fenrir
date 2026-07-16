@@ -1,0 +1,19 @@
+[Unit]
+Description=Fenrir game memory orchestration daemon
+Documentation=https://github.com/fenrir/fenrir
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=@FENRIR_EXECUTABLE@ daemon
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=20s
+KillSignal=SIGTERM
+UMask=0077
+RuntimeDirectory=fenrir
+RuntimeDirectoryMode=0700
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

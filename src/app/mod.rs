@@ -1,9 +1,11 @@
 mod corpus;
 mod environment;
+mod ipc;
 mod memory;
 mod monitor;
 mod runtime;
 pub mod runtime_control;
+mod service;
 pub mod session;
 pub mod session_guard;
 mod session_manager;
@@ -24,6 +26,11 @@ pub async fn run(cli: Cli) -> Result<()> {
             doctor();
             Ok(())
         }
+        Command::Daemon => {
+            let config = Config::load(cli.config.as_deref())?;
+            ipc::serve(config).await
+        }
+        Command::Service { command } => service::command(command),
         Command::Monitor(arguments) => {
             let config = Config::load(cli.config.as_deref())?;
             session_manager::warn_incomplete_sessions();

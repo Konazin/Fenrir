@@ -140,11 +140,11 @@ async fn watch(session_id: &str, config: &Config) -> Result<()> {
     }
 }
 
-struct Observation {
-    cgroup_path: PathBuf,
-    inputs: MemoryProtectionInputs,
-    plan: MemoryProtectionPlan,
-    recommendation: MemoryProtectionRecommendation,
+pub(crate) struct Observation {
+    pub cgroup_path: PathBuf,
+    pub inputs: MemoryProtectionInputs,
+    pub plan: MemoryProtectionPlan,
+    pub recommendation: MemoryProtectionRecommendation,
 }
 
 fn observe_pid(pid: u32, config: &Config) -> Result<Observation> {
@@ -156,7 +156,7 @@ fn observe_pid(pid: u32, config: &Config) -> Result<Observation> {
     observe_cgroup(&path, pid, config)
 }
 
-fn observe_cgroup(path: &Path, _pid: u32, config: &Config) -> Result<Observation> {
+pub(crate) fn observe_cgroup(path: &Path, _pid: u32, config: &Config) -> Result<Observation> {
     let system = collect_system_metrics()?;
     let cgroup = collect_cgroup_memory_metrics(path)
         .with_context(|| format!("failed to inspect cgroup memory at {}", path.display()))?;
@@ -194,6 +194,39 @@ fn observe_cgroup(path: &Path, _pid: u32, config: &Config) -> Result<Observation
         plan,
         recommendation,
     })
+}
+
+pub(crate) fn plan_session(session_id: &str, config: &Config) -> Result<Observation> {
+    let journal = SessionJournal::discover()?.with_retention(config.journal.retention.clone());
+    let session = journal.load(session_id)?;
+    observe_cgroup(&session.cgroup_path, session.initial_pid, config)
+}
+
+pub(crate) fn restore_session(session_id: &str, config: &Config) -> Result<String> {
+    if config.memory_protection.mode != MemoryProtectionMode::Active {
+        anyhow::bail!("memory.low restore requires memory_protection.mode='active'");
+    }
+    let journal = SessionJournal::discover()?.with_retention(config.journal.retention.clone());
+    let _lock = SessionLock::acquire(&journal, session_id)?;
+    let mut session = journal.load(session_id)?;
+    let capabilities = discover_cgroup_capabilities(session.cgroup_path.parent())?;
+    let profile = profile_from_capabilities(&capabilities);
+    let session_cgroup_validated = validate_session_cgroup(&session.cgroup_path, &capabilities);
+    let executor =
+        MemoryProtectionExecutor::new(&config.memory_protection, &journal, &FsMemoryLowStore);
+    let status = executor.restore(
+        &mut session,
+        MemoryWriteGates {
+            compatibility: profile.compatibility,
+            runtime_active: config.runtime.active_enabled
+                && config.cgroup.mode == CgroupMode::Active,
+            session_lock_held: true,
+            telemetry_healthy: true,
+            session_cgroup_validated,
+        },
+        || false,
+    )?;
+    Ok(format!("{status:?}"))
 }
 
 fn observed_state(

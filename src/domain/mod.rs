@@ -1,9 +1,12 @@
 pub mod cgroup;
 pub mod environment;
+pub mod ipc;
 pub mod memory_protection;
 pub mod metrics;
 pub mod policy;
 pub mod process;
+pub mod profile;
 pub mod runtime;
 pub mod session;
+pub mod session_report;
 pub mod telemetry;

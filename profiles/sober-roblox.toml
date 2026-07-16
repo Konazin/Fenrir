@@ -1,0 +1,20 @@
+id = "sober-roblox"
+name = "Sober / Roblox"
+version = 1
+
+[detection]
+flatpak_app_id = "org.vinegarhq.Sober"
+use_cgroup_membership = true
+use_process_tree_fallback = true
+
+[defaults]
+preset = "balanced"
+sampling_interval_ms = 1000
+allow_experimental_memory_low = false
+
+[memory]
+initial_low_mb = 256
+maximum_low_mb = 512
+system_reserve_mb = 1536
+desktop_reserve_mb = 512
+safety_margin_mb = 512

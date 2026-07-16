@@ -21,6 +21,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Serve the private, versioned Unix IPC API used by the QA desktop UI.
+    Daemon,
+    /// Install and control the unprivileged systemd user service.
+    Service {
+        #[command(subcommand)]
+        command: ServiceCommand,
+    },
     /// Monitor a game and report policy decisions without changing the system.
     Monitor(MonitorArgs),
     /// Run the bounded game-session runtime in observe, dry-run, or explicitly gated active mode.
@@ -74,6 +81,22 @@ pub enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
+}
+
+#[derive(Debug, Clone, Copy, Subcommand)]
+pub enum ServiceCommand {
+    /// Install the user unit without enabling or starting it.
+    Install,
+    /// Stop and remove the installed user unit.
+    Uninstall,
+    /// Start the installed user unit without enabling it.
+    Start,
+    /// Stop the user unit cleanly.
+    Stop,
+    /// Restart the user unit.
+    Restart,
+    /// Show whether the user unit is active.
+    Status,
 }
 
 #[derive(Debug, Subcommand)]

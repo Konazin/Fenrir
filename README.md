@@ -33,6 +33,9 @@ The default remains safe: memory protection is disabled and simulated by default
 - experimental, reversible `memory.low` planning, simulation, verified application, journaled recovery, and external-change refusal;
 - offline policy comparison across multiple configurations without automatic ranking;
 - ignored real-kernel tests covering real memory-controller reads, late children, cgroup membership, SIGINT, SIGTERM, normal exit, rollback, journal finalization, and removal.
+- a versioned Sober/Roblox profile detected primarily through the exact Flatpak application ID and cgroup membership, with process names used only as low-confidence diagnostics;
+- conservative 2/4/8 GiB recommendations calculated by the daemon, including a backend block on Experimental at 2 GiB and CPU/scan diagnostics;
+- a resident Tauri tray client with configurable close/startup behavior, safe no-tray fallback, bounded visual state, and 1/5/10 s visibility-aware polling (2 s under Critical/Emergency).
 
 ## Build and commands
 
@@ -77,6 +80,31 @@ cargo run -- run --pid 1234 --cgroup-mode observe --once
 cargo run -- run --pid 1234 --cgroup-mode dry-run
 cargo run -- --config config/fenrir.example.toml config validate
 ```
+
+### Game-session daemon and desktop console
+
+The daemon can be installed as a systemd user service without root. Installation writes a private unit for the current executable, reloads the user manager, and deliberately does not enable or start it:
+
+```bash
+fenrir service install
+fenrir service start
+fenrir service status
+fenrir service restart
+fenrir service stop
+fenrir service uninstall
+```
+
+The Tauri console in `ui/` connects to the private Unix socket automatically. Its Safe preset is Observe-only, Balanced is simulated dry-run, and Experimental is Active behind every existing opt-in, an exact PID-bound confirmation, and a manual `memory.low` apply capped to a first step of at most 256 MiB. No preset applies `memory.low` automatically. Closing the window hides it in the tray when supported and never stops the daemon or session; a no-tray desktop falls back to exiting only the interface. Finalized sessions produce private sanitized `GameSessionReport` JSON files under the Fenrir runtime directory.
+
+Build the Debian desktop artifact with Rust 1.88+:
+
+```bash
+cd ui
+npm install
+npm run tauri build
+```
+
+See [the game-ready validation guide](docs/game-ready.md), [the Sober profile contract](docs/profiles/sober-roblox.md), and [the limited-VM matrix](docs/vm-validation/README.md) for the complete flows and reproducible evidence.
 
 Omitting `--config` uses built-in defaults equivalent to the example file. `RUST_LOG` and `-v`/`-vv` control log verbosity.
 
